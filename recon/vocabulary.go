@@ -45,6 +45,109 @@ type ConceptReport struct {
 // synonyms. source is "draft" or "suggested". Every count is an occurrence in
 // a title or abstract, never a provider's returned count.
 func ReportConcepts(pool Pool, concepts []Concept, source string) []ConceptReport {
+	if len(pool.records) == 0 {
+		return reportFallback(pool, concepts, source)
+	}
+	if len(concepts) == 0 {
+		return []ConceptReport{}
+	}
+	for _, concept := range concepts {
+		for _, term := range conceptTerms(concept) {
+			if strings.TrimSpace(NormalizeTerm(term)) != "" {
+				return reportRows(pool, concepts, source)
+			}
+		}
+	}
+	return reportFallback(pool, concepts, source)
+}
+
+// reportRows normalizes one document at a time. Each term counts distinct
+// DOIs, but suggestions and AnchoredIn count matching rows, including repeats.
+func reportRows(pool Pool, concepts []Concept, source string) []ConceptReport {
+	type slot struct {
+		term, needle string
+		dois         map[string]bool
+	}
+	plans := make([][]slot, len(concepts))
+	hits := make([][]int, len(concepts))
+	everyTerm := make([]string, 0)
+	for j, c := range concepts {
+		for _, term := range conceptTerms(c) {
+			everyTerm = append(everyTerm, term)
+			needle := NormalizeTerm(term)
+			if strings.TrimSpace(needle) == "" {
+				needle = ""
+			}
+			plans[j] = append(plans[j], slot{term, needle, map[string]bool{}})
+		}
+	}
+	for i, x := range pool.records {
+		if x.DOI == "" {
+			continue
+		}
+		text := NormalizeTerm(x.Title + " " + x.Abstract)
+		for j, plan := range plans {
+			match := false
+			for _, s := range plan {
+				if s.needle != "" && strings.Contains(text, s.needle) {
+					s.dois[x.DOI] = true
+					match = true
+				}
+			}
+			if match {
+				hits[j] = append(hits[j], i)
+			}
+		}
+	}
+	reports := make([]ConceptReport, 0, len(concepts))
+	for j, concept := range concepts {
+		rows := make([]ConceptTerm, 0, len(plans[j]))
+		for _, s := range plans[j] {
+			dois := make([]string, 0, len(s.dois))
+			for id := range s.dois {
+				dois = append(dois, id)
+			}
+			sort.Strings(dois)
+			rows = append(rows, ConceptTerm{Term: s.term, ObservedIn: len(dois), AnchorDOIs: dois})
+		}
+		plans[j] = nil
+		anchoring := hits[j]
+		counts := map[string]int{}
+		for _, i := range anchoring {
+			x := pool.records[i]
+			for _, candidate := range termCandidates(strings.ToLower(x.Title + " " + x.Abstract)) {
+				counts[candidate]++
+			}
+		}
+		suggestions := make([]TermSuggestion, 0)
+		for term, count := range counts {
+			if count < SuggestionMinRecords || relatedToAny(term, everyTerm) {
+				continue
+			}
+			suggestions = append(suggestions, TermSuggestion{Term: term, ObservedIn: count})
+		}
+		sort.Slice(suggestions, func(i, j int) bool {
+			if suggestions[i].ObservedIn != suggestions[j].ObservedIn {
+				return suggestions[i].ObservedIn > suggestions[j].ObservedIn
+			}
+			return suggestions[i].Term < suggestions[j].Term
+		})
+		if len(suggestions) > SuggestionLimit {
+			suggestions = suggestions[:SuggestionLimit]
+		}
+		reports = append(reports, ConceptReport{
+			Concept:     concept.Concept,
+			Source:      source,
+			Terms:       rows,
+			AnchoredIn:  len(anchoring),
+			Suggestions: suggestions,
+		})
+	}
+	return reports
+}
+
+// reportFallback preserves empty-pool and unusable-term behavior without building match tables.
+func reportFallback(pool Pool, concepts []Concept, source string) []ConceptReport {
 	texts := anchoredTexts(pool)
 	everyTerm := make([]string, 0)
 	for _, concept := range concepts {
