@@ -108,3 +108,24 @@ func TestSeedCandidatesTieBreakByTitle(t *testing.T) {
 		t.Fatalf("seeds = %+v", seeds)
 	}
 }
+
+func TestReportConceptsRowParity(t *testing.T) {
+	pool := lexiconPool(
+		lexiconDoc("10.1/b", "Straße soil-moisture", "field"),
+		lexiconDoc("10.1/a", "soil moisture", ""),
+		lexiconDoc("10.1/b", "field", "soil"),
+		discovery.Record{Title: "soil"},
+	)
+	for _, p := range []Pool{{}, pool} {
+		for _, cs := range [][]Concept{
+			nil, {{Concept: "!!!", Synonyms: []string{" ", "東京"}}},
+			{{Concept: "soil", Synonyms: []string{"soil moisture", "!!!", "soil"}}, {Concept: "STRASSE"}},
+		} {
+			got := ReportConcepts(p, cs, "suggested")
+			want := reportFallback(p, cs, "suggested")
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("concepts %v: got %#v, want %#v", cs, got, want)
+			}
+		}
+	}
+}
